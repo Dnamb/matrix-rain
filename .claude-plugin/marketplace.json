@@ -1,0 +1,6 @@
+{
+  "name": "matrix-rain",
+  "owner": { "name": "Dnamb" },
+  "description": "Matrix digital rain backdrop, green theme and context status line for Claude Code",
+  "plugins": [{ "name": "matrix-rain", "source": "./" }]
+}
