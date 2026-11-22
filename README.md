@@ -11,6 +11,7 @@ A Claude Code mod that gives the desktop app a Matrix-style look:
   ```
 
   A `⚠` appears once the context passes 80%.
+- **`/rain` toggle.** `/rain off` hides the rain and keeps the theme and status line. `/rain on` brings it back, and `/rain` alone switches it. Your choice is remembered across sessions.
 
 ## Install
 

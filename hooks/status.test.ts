@@ -1,6 +1,14 @@
 import { expect, test } from 'claude-code/testing'
 
-import { buildScene, statusLine } from './register'
+import { buildScene, nextRain, statusLine } from './register'
+
+test('/rain on, off, bare toggles, anything else is refused', async () => {
+  expect(nextRain(' ON ', false)).toBe(true)
+  expect(nextRain('off', true)).toBe(false)
+  expect(nextRain('', true)).toBe(false)
+  expect(nextRain('', false)).toBe(true)
+  expect(nextRain('maybe', true)).toBe(undefined)
+})
 
 // Each column's -delay, keyed by class, plus its duration.
 const delays = (svg: string) =>

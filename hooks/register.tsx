@@ -1,4 +1,4 @@
-import type { Register, SessionContextUsage, SessionCost, SessionRateLimit, ThemeSetArgs, Timer } from 'claude-code'
+import type { EngineInterface, Register, SessionContextUsage, SessionCost, SessionRateLimit, ThemeSetArgs, Timer } from 'claude-code'
 
 import { makeColors } from './make-colors.js'
 
@@ -127,6 +127,26 @@ const LOOK: ThemeSetArgs = {
   backdrop: { scene: 'rain', glass: { blur: 10, tint: '#020c05', opacity: 0.72 } },
 }
 
+// ---------- /rain on|off: the backdrop alone, remembered across sessions ----------
+
+const RAIN_KEY = 'rain'
+
+/** What `/rain <args>` asks for: on, off, or (no args) the opposite of now; undefined for anything else. */
+export function nextRain(args: string, isOn: boolean): boolean | undefined {
+  const word = args.trim().toLowerCase()
+  return word === '' ? !isOn : word === 'on' ? true : word === 'off' ? false : undefined
+}
+
+async function showRain($: EngineInterface, isOn: boolean): Promise<void> {
+  tick?.cancel()
+  tick = undefined
+  await $.theme.set(isOn ? LOOK : { colors: theme })
+  // Only Backdrop has a ui.render matcher here, so this redraws just the rain.
+  if (isOn) tick = $.clock.every(TICK_MS, () => $.ui.invalidate('ui.render'))
+}
+
+const isRainOn = async ($: EngineInterface) => (await $.store.get(RAIN_KEY)) !== false
+
 // ---------- Status line: context window, model, cost, rate limits ----------
 
 const LIMIT_LABEL: Record<string, string> = { five_hour: '5h', seven_day: '7d', spend_limit: 'spend' }
@@ -160,10 +180,8 @@ export const register: Register = on => {
     const unpainted = problems.find(line => line.startsWith("Desktop won't paint"))
     if (unpainted !== undefined) $.ui.toast(unpainted)
 
-    await $.theme.set(LOOK)
-    // Only Backdrop has a ui.render matcher here, so this redraws just the rain.
-    tick?.cancel()
-    tick = $.clock.every(TICK_MS, () => $.ui.invalidate('ui.render'))
+    await showRain($, await isRainOn($))
+    await $.command.register({ name: 'rain', description: 'Matrix rain backdrop: /rain on, /rain off, or /rain to toggle' })
 
     try {
       const u = await $.session.usage()
@@ -182,6 +200,18 @@ export const register: Register = on => {
       // Keep the last good line rather than blanking it.
     }
     return next(e)
+  })
+
+  on('command.run', { command: 'rain' }, async ($, e) => {
+    const isOn = nextRain(e.args, await isRainOn($))
+    if (isOn === undefined) return { text: 'Usage: /rain on, /rain off, or /rain to toggle' }
+    try {
+      await $.store.set(RAIN_KEY, isOn)
+      await showRain($, isOn)
+    } catch (err) {
+      return { text: `Could not switch the rain ${isOn ? 'on' : 'off'}: ${String(err)}` }
+    }
+    return { text: `Matrix rain ${isOn ? 'on' : 'off'}. The green theme and status line stay.` }
   })
 
   on('ui.render', { component: 'Backdrop' }, ($, e, next) => {
