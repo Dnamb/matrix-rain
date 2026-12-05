@@ -141,12 +141,25 @@ export function nextSwitch(args: string, isOn: boolean): boolean | undefined {
 // Never stored means on, so existing installs keep the look.
 const isSwitchOn = async ($: EngineInterface, key: string) => (await $.store.get(key)) !== false
 
-async function showRain($: EngineInterface, isOn: boolean): Promise<void> {
-  tick?.cancel()
-  tick = undefined
-  await $.theme.set(isOn ? LOOK : { colors: theme })
-  // Only Backdrop has a ui.render matcher here, so this redraws just the rain.
-  if (isOn) tick = $.clock.every(TICK_MS, () => $.ui.invalidate('ui.render'))
+// What this thread shows now. Module state, so a hot reload starts it over at nothing shown.
+let shown = { look: false, rain: false }
+
+/**
+ * Brings this thread in line with the saved switches, which every thread shares.
+ * Without `force` it clears only a look this thread drew, so another plugin's theme is never wiped.
+ */
+async function follow($: EngineInterface, force = false): Promise<void> {
+  const look = await isSwitchOn($, LOOK_KEY)
+  const rain = look && (await isSwitchOn($, RAIN_KEY))
+  if (!force && look === shown.look && rain === shown.rain) return
+  if (look) {
+    await $.theme.set(rain ? LOOK : { colors: theme })
+    if (!shown.look) await paintStatus($)
+  } else {
+    $.ui.status(undefined)
+    await $.theme.clear() // resolves isDrawn: false, the expected answer
+  }
+  shown = { look, rain }
 }
 
 // ---------- Status line: context window, model, cost, rate limits ----------
@@ -188,13 +201,20 @@ async function paintStatus($: EngineInterface): Promise<void> {
 
 export const register: Register = on => {
   on('session.start', async ($, e, next) => {
-    // Off: set nothing. Never $.theme.clear() here, it would wipe another plugin's theme on every start.
-    if (await isSwitchOn($, LOOK_KEY)) {
+    // Off: shown starts at nothing, so follow sets nothing and clears nothing (no wiping another plugin's theme).
+    await follow($)
+    if (shown.look) {
       const unpainted = problems.find(line => line.startsWith("Desktop won't paint"))
       if (unpainted !== undefined) $.ui.toast(unpainted)
-      await showRain($, await isSwitchOn($, RAIN_KEY))
-      await paintStatus($)
     }
+    // One timer per thread: redraws the rain, and picks up /matrix or /rain typed in another thread.
+    // ponytail: reads the store every tick; swap for a store-change event if the engine gains one.
+    tick?.cancel()
+    tick = $.clock.every(TICK_MS, () => {
+      // Only Backdrop has a ui.render matcher here, so this redraws just the rain.
+      if (shown.rain) $.ui.invalidate('ui.render')
+      follow($).catch(() => {}) // a failed read is retried next tick
+    })
     await $.command.register({ name: 'matrix', description: 'Whole Matrix look (theme, rain, status line): /matrix on, /matrix off, or /matrix to toggle' })
     await $.command.register({ name: 'rain', description: 'Matrix rain backdrop: /rain on, /rain off, or /rain to toggle' })
     return next(e)
@@ -203,7 +223,7 @@ export const register: Register = on => {
   // Pushed after every turn (and when a rate-limit window moves), so no polling.
   on('session.measure', async ($, e, next) => {
     try {
-      if (await isSwitchOn($, LOOK_KEY)) $.ui.status(statusLine(await $.session.model(), e.context, e.rateLimits, e.cost))
+      if (shown.look) $.ui.status(statusLine(await $.session.model(), e.context, e.rateLimits, e.cost))
     } catch {
       // Keep the last good line rather than blanking it.
     }
@@ -215,19 +235,16 @@ export const register: Register = on => {
     if (isOn === undefined) return { text: 'Usage: /matrix on, /matrix off, or /matrix to toggle' }
     try {
       await $.store.set(LOOK_KEY, isOn)
-      if (isOn) {
-        await showRain($, await isSwitchOn($, RAIN_KEY))
-        await paintStatus($)
-      } else {
-        tick?.cancel()
-        tick = undefined
-        $.ui.status(undefined)
-        await $.theme.clear() // resolves isDrawn: false, which is the expected answer
-      }
+      // Typed here, so this thread acts even on a look it didn't draw (say, one left over from before a reload).
+      await follow($, true)
     } catch (err) {
       return { text: `Could not switch the Matrix look ${isOn ? 'on' : 'off'}: ${String(err)}` }
     }
-    return { text: isOn ? 'Matrix look on.' : 'Matrix look off: theme, rain and status line cleared. /matrix on brings them back.' }
+    return {
+      text: isOn
+        ? 'Matrix look on, here and in your other open threads.'
+        : 'Matrix look off, here and in your other open threads: theme, rain and status line cleared. /matrix on brings them back.',
+    }
   })
 
   on('command.run', { command: 'rain' }, async ($, e) => {
@@ -237,7 +254,7 @@ export const register: Register = on => {
     if (isOn === undefined) return { text: 'Usage: /rain on, /rain off, or /rain to toggle' }
     try {
       await $.store.set(RAIN_KEY, isOn)
-      await showRain($, isOn)
+      await follow($)
     } catch (err) {
       return { text: `Could not switch the rain ${isOn ? 'on' : 'off'}: ${String(err)}` }
     }

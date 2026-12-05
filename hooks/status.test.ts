@@ -21,11 +21,17 @@ test('/matrix and /rain: on, off, bare toggles, anything else is refused', async
   expect(nextSwitch('maybe', true)).toBe(undefined)
 })
 
-/** The engine beneath the mod: an in-memory store and clock, and a record of what the mod drew. */
+/**
+ * The engine beneath the mod: an in-memory clock, a record of what the mod drew, and `stored`,
+ * the store file every thread shares, which a test writes to play another thread.
+ */
 function engine(on: On, stored: Record<string, unknown> = {}) {
-  mock.store(on, stored)
-  mock.clock(on)
-  const seen = { statuses: [] as (string | undefined)[], themeSets: 0, themeClears: 0 }
+  on('store.get', (_, e) => ({ value: stored[e.key] }))
+  on('store.set', (_, e) => {
+    stored[e.key] = e.value
+    return { value: undefined }
+  })
+  const seen = { statuses: [] as (string | undefined)[], themeSets: 0, themeClears: 0, clock: mock.clock(on), stored }
   on('session.start', (_, e) => ({ cwd: e.cwd }))
   on('session.measure', (_, e) => ({ changed: e.changed }))
   on('session.model', () => ({ value: 'm' }))
@@ -72,10 +78,32 @@ test('stored off: a new session sets no theme or status, and /matrix on keeps th
   expect(seen.themeSets).toBe(0)
   expect(seen.themeClears).toBe(0)
   expect(seen.statuses.length).toBe(0)
+  // The sync tick never clears a look this thread didn't draw (it may be another plugin's).
+  await seen.clock.advance(5_000)
+  expect(seen.themeClears).toBe(0)
 
   await $.command.run(typed('matrix', 'on'))
   expect(seen.themeSets).toBe(1)
   expect(seen.statuses.length).toBe(1)
+})
+
+test("another thread's /matrix off and on reach this thread within a tick", async ($, on) => {
+  const seen = engine(on)
+  await $.session.start({ cwd: '/', surface: 'desktop', isInteractive: true })
+  expect(seen.themeSets).toBe(1)
+
+  // Another thread writes the shared switch.
+  seen.stored.matrix = false
+  await seen.clock.advance(2_500)
+  expect(seen.themeClears).toBe(1)
+  expect(seen.statuses[seen.statuses.length - 1]).toBe(undefined)
+  await seen.clock.advance(5_000)
+  expect(seen.themeClears).toBe(1)
+
+  seen.stored.matrix = true
+  await seen.clock.advance(2_500)
+  expect(seen.themeSets).toBe(2)
+  expect(seen.statuses[seen.statuses.length - 1] !== undefined).toBe(true)
 })
 
 // Each column's -delay, keyed by class, plus its duration.

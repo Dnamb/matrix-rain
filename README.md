@@ -13,6 +13,7 @@ A Claude Code mod that gives the desktop app a Matrix-style look:
   A `⚠` appears once the context passes 80%.
 - **`/rain` toggle.** `/rain off` hides the rain and keeps the theme and status line. `/rain on` brings it back, and `/rain` alone switches it. Your choice is remembered across sessions.
 - **`/matrix` toggle.** `/matrix off` turns off the whole look (theme, rain and status line) and puts the app back to its own look. `/matrix on` brings it back, with the rain as you last left it, and `/matrix` alone switches it. This choice is remembered too.
+- **Every thread follows.** Run `/matrix` or `/rain` in one thread, and your other open threads change to match within a few seconds. A thread only clears a look it put up itself, so another mod's theme is left alone.
 
 ## Install
 
