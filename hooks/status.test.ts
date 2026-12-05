@@ -1,13 +1,81 @@
-import { expect, test } from 'claude-code/testing'
+import type { TestBody } from 'claude-code/testing'
+import { expect, mock, test } from 'claude-code/testing'
 
-import { buildScene, nextRain, statusLine } from './register'
+type On = Parameters<TestBody>[1]
 
-test('/rain on, off, bare toggles, anything else is refused', async () => {
-  expect(nextRain(' ON ', false)).toBe(true)
-  expect(nextRain('off', true)).toBe(false)
-  expect(nextRain('', true)).toBe(false)
-  expect(nextRain('', false)).toBe(true)
-  expect(nextRain('maybe', true)).toBe(undefined)
+/** `/name args` as the person types it at the prompt. */
+const typed = (command: string, args: string) => ({
+  command,
+  args,
+  origin: { kind: 'composer' as const },
+  presentation: { isFullscreen: false, columns: 80 },
+})
+
+import { buildScene, nextSwitch, statusLine } from './register'
+
+test('/matrix and /rain: on, off, bare toggles, anything else is refused', async () => {
+  expect(nextSwitch(' ON ', false)).toBe(true)
+  expect(nextSwitch('off', true)).toBe(false)
+  expect(nextSwitch('', true)).toBe(false)
+  expect(nextSwitch('', false)).toBe(true)
+  expect(nextSwitch('maybe', true)).toBe(undefined)
+})
+
+/** The engine beneath the mod: an in-memory store and clock, and a record of what the mod drew. */
+function engine(on: On, stored: Record<string, unknown> = {}) {
+  mock.store(on, stored)
+  mock.clock(on)
+  const seen = { statuses: [] as (string | undefined)[], themeSets: 0, themeClears: 0 }
+  on('session.start', (_, e) => ({ cwd: e.cwd }))
+  on('session.measure', (_, e) => ({ changed: e.changed }))
+  on('session.model', () => ({ value: 'm' }))
+  on('session.usage', () => ({ value: { context: { window: 1000 }, rateLimits: [] } as never }))
+  on('command.register', (_, e) => ({ value: { command: e.name } }))
+  on('ui.status', (_, e) => {
+    seen.statuses.push(e.text)
+    return { value: undefined }
+  })
+  on('ui.toast', () => ({ value: undefined }))
+  on('ui.invalidate', () => ({ value: undefined }))
+  on('theme.set', () => {
+    seen.themeSets++
+    return { value: { isDrawn: true, requestId: 't' } as never }
+  })
+  on('theme.clear', () => {
+    seen.themeClears++
+    return { value: { isDrawn: false } as never }
+  })
+  return seen
+}
+
+const TURN = { context: { window: 1000, tokens: 10, percent: 1 }, rateLimits: [], changed: ['context' as const] }
+
+test('/matrix off clears the look, and a turn or /rain on does not bring it back', async ($, on) => {
+  const seen = engine(on)
+  await $.session.start({ cwd: '/', surface: 'desktop', isInteractive: true })
+  expect(seen.themeSets).toBe(1)
+
+  await $.command.run(typed('matrix', 'off'))
+  expect(seen.themeClears).toBe(1)
+  expect(seen.statuses[seen.statuses.length - 1]).toBe(undefined)
+
+  await $.session.measure(TURN)
+  await $.command.run(typed('rain', 'on'))
+  expect(seen.statuses[seen.statuses.length - 1]).toBe(undefined)
+  expect(seen.themeSets).toBe(1)
+})
+
+test('stored off: a new session sets no theme or status, and /matrix on keeps the rain choice', async ($, on) => {
+  const seen = engine(on, { matrix: false, rain: false })
+  await $.session.start({ cwd: '/', surface: 'desktop', isInteractive: true })
+  await $.session.measure(TURN)
+  expect(seen.themeSets).toBe(0)
+  expect(seen.themeClears).toBe(0)
+  expect(seen.statuses.length).toBe(0)
+
+  await $.command.run(typed('matrix', 'on'))
+  expect(seen.themeSets).toBe(1)
+  expect(seen.statuses.length).toBe(1)
 })
 
 // Each column's -delay, keyed by class, plus its duration.

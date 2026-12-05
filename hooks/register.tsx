@@ -127,15 +127,19 @@ const LOOK: ThemeSetArgs = {
   backdrop: { scene: 'rain', glass: { blur: 10, tint: '#020c05', opacity: 0.72 } },
 }
 
-// ---------- /rain on|off: the backdrop alone, remembered across sessions ----------
+// ---------- /matrix on|off: the whole look; /rain on|off: the backdrop alone. Both remembered. ----------
 
+const LOOK_KEY = 'matrix'
 const RAIN_KEY = 'rain'
 
-/** What `/rain <args>` asks for: on, off, or (no args) the opposite of now; undefined for anything else. */
-export function nextRain(args: string, isOn: boolean): boolean | undefined {
+/** What `/matrix <args>` or `/rain <args>` asks for: on, off, or (no args) the opposite of now; undefined for anything else. */
+export function nextSwitch(args: string, isOn: boolean): boolean | undefined {
   const word = args.trim().toLowerCase()
   return word === '' ? !isOn : word === 'on' ? true : word === 'off' ? false : undefined
 }
+
+// Never stored means on, so existing installs keep the look.
+const isSwitchOn = async ($: EngineInterface, key: string) => (await $.store.get(key)) !== false
 
 async function showRain($: EngineInterface, isOn: boolean): Promise<void> {
   tick?.cancel()
@@ -144,8 +148,6 @@ async function showRain($: EngineInterface, isOn: boolean): Promise<void> {
   // Only Backdrop has a ui.render matcher here, so this redraws just the rain.
   if (isOn) tick = $.clock.every(TICK_MS, () => $.ui.invalidate('ui.render'))
 }
-
-const isRainOn = async ($: EngineInterface) => (await $.store.get(RAIN_KEY)) !== false
 
 // ---------- Status line: context window, model, cost, rate limits ----------
 
@@ -175,35 +177,63 @@ export function statusLine(
   return parts.join('  ·  ')
 }
 
+async function paintStatus($: EngineInterface): Promise<void> {
+  try {
+    const u = await $.session.usage()
+    $.ui.status(statusLine(await $.session.model(), u.context, u.rateLimits, u.cost))
+  } catch {
+    $.ui.status('ctx: waiting for first response')
+  }
+}
+
 export const register: Register = on => {
   on('session.start', async ($, e, next) => {
-    const unpainted = problems.find(line => line.startsWith("Desktop won't paint"))
-    if (unpainted !== undefined) $.ui.toast(unpainted)
-
-    await showRain($, await isRainOn($))
-    await $.command.register({ name: 'rain', description: 'Matrix rain backdrop: /rain on, /rain off, or /rain to toggle' })
-
-    try {
-      const u = await $.session.usage()
-      $.ui.status(statusLine(await $.session.model(), u.context, u.rateLimits, u.cost))
-    } catch {
-      $.ui.status('ctx: waiting for first response')
+    // Off: set nothing. Never $.theme.clear() here, it would wipe another plugin's theme on every start.
+    if (await isSwitchOn($, LOOK_KEY)) {
+      const unpainted = problems.find(line => line.startsWith("Desktop won't paint"))
+      if (unpainted !== undefined) $.ui.toast(unpainted)
+      await showRain($, await isSwitchOn($, RAIN_KEY))
+      await paintStatus($)
     }
+    await $.command.register({ name: 'matrix', description: 'Whole Matrix look (theme, rain, status line): /matrix on, /matrix off, or /matrix to toggle' })
+    await $.command.register({ name: 'rain', description: 'Matrix rain backdrop: /rain on, /rain off, or /rain to toggle' })
     return next(e)
   })
 
   // Pushed after every turn (and when a rate-limit window moves), so no polling.
   on('session.measure', async ($, e, next) => {
     try {
-      $.ui.status(statusLine(await $.session.model(), e.context, e.rateLimits, e.cost))
+      if (await isSwitchOn($, LOOK_KEY)) $.ui.status(statusLine(await $.session.model(), e.context, e.rateLimits, e.cost))
     } catch {
       // Keep the last good line rather than blanking it.
     }
     return next(e)
   })
 
+  on('command.run', { command: 'matrix' }, async ($, e) => {
+    const isOn = nextSwitch(e.args, await isSwitchOn($, LOOK_KEY))
+    if (isOn === undefined) return { text: 'Usage: /matrix on, /matrix off, or /matrix to toggle' }
+    try {
+      await $.store.set(LOOK_KEY, isOn)
+      if (isOn) {
+        await showRain($, await isSwitchOn($, RAIN_KEY))
+        await paintStatus($)
+      } else {
+        tick?.cancel()
+        tick = undefined
+        $.ui.status(undefined)
+        await $.theme.clear() // resolves isDrawn: false, which is the expected answer
+      }
+    } catch (err) {
+      return { text: `Could not switch the Matrix look ${isOn ? 'on' : 'off'}: ${String(err)}` }
+    }
+    return { text: isOn ? 'Matrix look on.' : 'Matrix look off: theme, rain and status line cleared. /matrix on brings them back.' }
+  })
+
   on('command.run', { command: 'rain' }, async ($, e) => {
-    const isOn = nextRain(e.args, await isRainOn($))
+    // /rain sets the theme, so it must not bring the look back while /matrix has it off.
+    if (!(await isSwitchOn($, LOOK_KEY))) return { text: 'The Matrix look is off. Run /matrix on first.' }
+    const isOn = nextSwitch(e.args, await isSwitchOn($, RAIN_KEY))
     if (isOn === undefined) return { text: 'Usage: /rain on, /rain off, or /rain to toggle' }
     try {
       await $.store.set(RAIN_KEY, isOn)
@@ -211,7 +241,7 @@ export const register: Register = on => {
     } catch (err) {
       return { text: `Could not switch the rain ${isOn ? 'on' : 'off'}: ${String(err)}` }
     }
-    return { text: `Matrix rain ${isOn ? 'on' : 'off'}. The green theme and status line stay.` }
+    return { text: isOn ? 'Matrix rain on.' : 'Matrix rain off. The theme and status line stay; /matrix off turns those off too.' }
   })
 
   on('ui.render', { component: 'Backdrop' }, ($, e, next) => {

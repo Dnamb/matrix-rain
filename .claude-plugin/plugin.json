@@ -1,6 +1,6 @@
 {
   "name": "matrix-rain",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "description": "Matrix-style digital rain backdrop, phosphor-green theme, and a context/usage status line",
   "author": { "name": "Dnamb" },
   "license": "MIT"
